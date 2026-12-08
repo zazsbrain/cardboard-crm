@@ -1,0 +1,36 @@
+<?php
+declare(strict_types=1);
+
+define('APP_ROOT', dirname(__DIR__));
+
+require __DIR__ . '/env.php';
+require __DIR__ . '/config.php';
+require __DIR__ . '/storage.php';
+require __DIR__ . '/auth.php';
+require __DIR__ . '/demo.php';
+require __DIR__ . '/twilio.php';
+require __DIR__ . '/leads.php';
+require __DIR__ . '/view.php';
+
+date_default_timezone_set(cfg()['timezone']);
+mb_internal_encoding('UTF-8');
+assert_data_outside_webroot();
+
+if (PHP_SAPI !== 'cli' && !empty($_FILES)) { // the app never accepts uploads
+    http_response_code(400);
+    exit('File uploads are not supported.');
+}
+
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: DENY');
+header('Referrer-Policy: same-origin');
+
+/** Request body as an array: JSON or form-encoded. */
+function request_input(): array
+{
+    if (stripos($_SERVER['CONTENT_TYPE'] ?? '', 'application/json') !== false) {
+        $j = json_decode((string)file_get_contents('php://input'), true);
+        return is_array($j) ? $j : [];
+    }
+    return $_POST;
+}

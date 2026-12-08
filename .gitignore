@@ -1,0 +1,18 @@
+# Real settings and secrets
+/config.php
+.env
+.env.*
+
+# Live data (keep the folder, never its contents)
+data/*
+!data/.gitkeep
+
+# Backups, exports, editor and OS files
+backups/
+*.bak
+*_BEFORE_*
+*.tar.gz
+*.log
+.DS_Store
+.idea/
+.vscode/

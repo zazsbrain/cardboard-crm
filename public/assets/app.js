@@ -1,0 +1,238 @@
+(function () {
+  'use strict';
+  // Board: size the column area to the screen and keep the scroll position across reloads.
+  var cols = document.getElementById('columns');
+  if (cols) {
+    cols.style.setProperty('--top', Math.max(0, Math.round(cols.getBoundingClientRect().top + window.scrollY)) + 'px');
+    try {
+      var saved = JSON.parse(sessionStorage.getItem('cbcrmScroll') || 'null');
+      if (saved) { cols.scrollLeft = saved.x; cols.scrollTop = saved.y; sessionStorage.removeItem('cbcrmScroll'); }
+    } catch (e) {}
+    window.addEventListener('pagehide', function () {
+      try { sessionStorage.setItem('cbcrmScroll', JSON.stringify({ x: cols.scrollLeft, y: cols.scrollTop })); } catch (e) {}
+    });
+  }
+  var token = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+
+  function post(body) {
+    return fetch('save.php', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-Token': token },
+      body: JSON.stringify(body)
+    }).then(function (r) { return r.json().catch(function () { return { ok: false }; }); })
+      .then(function (d) { if (!d.ok && d.error) alert(d.error); return d; });
+  }
+  function toast() {
+    var t = document.getElementById('toast');
+    if (!t) return;
+    t.style.display = 'block';
+    setTimeout(function () { t.style.display = 'none'; }, 1300);
+  }
+
+  var sheet = document.getElementById('noteSheet');
+  var shade = document.getElementById('shade');
+  var current = null;
+
+  function openNote(card) {
+    current = card;
+    document.getElementById('sheetName').textContent = card.dataset.name || '';
+    document.getElementById('noteInput').value = card.dataset.note || '';
+    shade.style.display = 'block';
+    sheet.classList.add('open');
+    setTimeout(function () { document.getElementById('noteInput').focus(); }, 150);
+  }
+  function closeNote() {
+    if (!sheet) return;
+    sheet.classList.remove('open');
+    setTimeout(function () { shade.style.display = 'none'; }, 200);
+    current = null;
+  }
+
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest('[data-action]');
+    if (!el) return;
+    var card = el.closest('.card');
+    if (!card) return;
+    var action = el.dataset.action;
+    if (action === 'urgent') {
+      e.preventDefault();
+      post({ action: 'urgent', id: card.dataset.id }).then(function () { location.reload(); });
+    } else if (action === 'note') {
+      e.preventDefault();
+      openNote(card);
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    if (e.target.dataset.action !== 'status') return;
+    var card = e.target.closest('.card');
+    post({ action: 'status', id: card.dataset.id, status: e.target.value }).then(function () { location.reload(); });
+  });
+
+  if (sheet) {
+    document.getElementById('noteCancel').addEventListener('click', closeNote);
+    shade.addEventListener('click', closeNote);
+    document.getElementById('noteSave').addEventListener('click', function () {
+      if (!current) return;
+      var card = current;
+      var note = document.getElementById('noteInput').value.trim();
+      post({ action: 'note', id: card.dataset.id, note: note }).then(function (d) {
+        if (!d.ok) { return; }
+        card.dataset.note = note;
+        var text = card.querySelector('.noteText');
+        text.textContent = note || 'Tap to add the next step.';
+        card.querySelector('.cardTime').textContent = 'Just now';
+        closeNote();
+        toast();
+      });
+    });
+  }
+
+
+  // ---- Column visibility: top pill bar toggles (remembered per browser) ----
+  var pills = document.getElementById('stagePills');
+  var VIS_KEY = 'cbcrmHiddenColumns';
+  function readHidden() {
+    try { var v = JSON.parse(localStorage.getItem(VIS_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+  }
+  function writeHidden(list) {
+    try { localStorage.setItem(VIS_KEY, JSON.stringify(list)); } catch (e) {}
+  }
+  function applyHidden() {
+    if (!pills || !cols) return;
+    var all = Array.prototype.map.call(document.querySelectorAll('.column'), function (c) { return c.dataset.stage; });
+    var hidden = readHidden().filter(function (id) { return all.indexOf(id) >= 0; });
+    var visible = all.length - hidden.length;
+    if (visible === 0) hidden = []; // never hide every column
+    all.forEach(function (id) {
+      var off = hidden.indexOf(id) >= 0;
+      document.querySelectorAll('.column[data-stage="' + id + '"]').forEach(function (c) { c.classList.toggle('colHidden', off); c.setAttribute('aria-hidden', off ? 'true' : 'false'); });
+      document.querySelectorAll('.pill[data-toggle="' + id + '"]').forEach(function (b) { b.setAttribute('aria-pressed', off ? 'false' : 'true'); });
+    });
+    var allBtn = pills.querySelector('.pillAll');
+    if (allBtn) allBtn.setAttribute('aria-pressed', hidden.length === 0 ? 'true' : 'false');
+    var grid = cols.querySelector('.colGrid');
+    cols.style.setProperty('--n', String(all.length - hidden.length));
+  }
+  if (pills) {
+    pills.addEventListener('click', function (e) {
+      var b = e.target.closest('.pill');
+      if (!b) return;
+      var id = b.dataset.toggle;
+      var all = Array.prototype.map.call(document.querySelectorAll('.column'), function (c) { return c.dataset.stage; });
+      if (id === 'all') { writeHidden([]); applyHidden(); return; }
+      var hidden = readHidden();
+      var i = hidden.indexOf(id);
+      if (i >= 0) hidden.splice(i, 1);
+      else if (all.length - hidden.length > 1) hidden.push(id); // keep at least one column
+      writeHidden(hidden);
+      applyHidden();
+    });
+    applyHidden();
+  }
+
+  // ---- Drag and drop cards between columns (mouse, pen and touch via Pointer Events) ----
+  var drag = null;
+  function isInteractive(el) { return !!el.closest('button,select,input,textarea,label,.actions a'); } // the note box is draggable too: a tap opens it, a drag moves the card
+  function clearDrop() {
+    document.querySelectorAll('.column.dropTarget').forEach(function (c) { c.classList.remove('dropTarget'); });
+  }
+  function columnAt(x, y) {
+    var els = document.elementsFromPoint(x, y);
+    for (var i = 0; i < els.length; i++) {
+      var c = els[i].closest && els[i].closest('.column');
+      if (c && !c.classList.contains('colHidden')) return c;
+    }
+    // Off to the side of a column but inside the board: use the nearest visible column horizontally.
+    return null;
+  }
+  function startDrag(d) {
+    d.active = true;
+    d.ghost = d.card.cloneNode(true);
+    d.ghost.classList.add('dragGhost');
+    d.ghost.removeAttribute('id');
+    d.ghost.style.width = d.rect.width + 'px';
+    document.body.appendChild(d.ghost);
+    d.card.classList.add('dragSource');
+    document.body.classList.add('dragging');
+    moveGhost(d.x, d.y);
+    try { d.card.setPointerCapture(d.pointerId); } catch (e) {}
+  }
+  function moveGhost(x, y) {
+    if (!drag || !drag.ghost) return;
+    drag.ghost.style.transform = 'translate(' + (x - drag.dx) + 'px,' + (y - drag.dy - 14) + 'px)';
+  }
+  function autoScroll(x) {
+    if (!cols) return;
+    var r = cols.getBoundingClientRect();
+    if (x < r.left + 40) cols.scrollLeft -= 12;
+    else if (x > r.right - 40) cols.scrollLeft += 12;
+  }
+  function endDrag(commit, x, y) {
+    if (!drag) return;
+    var d = drag; drag = null;
+    clearTimeout(d.holdTimer);
+    if (!d.active) return;
+    var target = commit ? columnAt(x, y) : null;
+    if (d.ghost) d.ghost.remove();
+    d.card.classList.remove('dragSource');
+    document.body.classList.remove('dragging');
+    clearDrop();
+    if (target && target.dataset.stage && target.dataset.stage !== d.card.dataset.stage) {
+      post({ action: 'status', id: d.card.dataset.id, status: target.dataset.stage }).then(function (r) { if (r.ok) location.reload(); });
+    }
+    // Swallow the click that follows a drag so the card does not open anything.
+    var swallow = function (ev) { ev.stopPropagation(); ev.preventDefault(); document.removeEventListener('click', swallow, true); };
+    document.addEventListener('click', swallow, true);
+    setTimeout(function () { document.removeEventListener('click', swallow, true); }, 350);
+  }
+  if (cols) {
+    cols.addEventListener('pointerdown', function (e) {
+      var card = e.target.closest('.card');
+      if (!card || isInteractive(e.target)) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      var rect = card.getBoundingClientRect();
+      if (e.cancelable && e.pointerType === 'mouse') e.preventDefault(); // no text selection or native link drag while we drag the card
+      drag = { card: card, pointerId: e.pointerId, type: e.pointerType, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY,
+               dx: e.clientX - rect.left, dy: e.clientY - rect.top, rect: rect, active: false, ghost: null };
+      if (e.pointerType === 'touch') {
+        drag.holdTimer = setTimeout(function () { if (drag && !drag.active) startDrag(drag); }, 300);
+      }
+    });
+    document.addEventListener('pointermove', function (e) {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      drag.x = e.clientX; drag.y = e.clientY;
+      var moved = Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0);
+      if (!drag.active) {
+        if (drag.type === 'touch') {
+          if (moved > 10) { clearTimeout(drag.holdTimer); drag = null; } // the finger is scrolling, not dragging
+          return;
+        }
+        if (moved > 6) startDrag(drag); else return;
+      }
+      if (e.cancelable) e.preventDefault();
+      moveGhost(e.clientX, e.clientY);
+      autoScroll(e.clientX);
+      clearDrop();
+      var c = columnAt(e.clientX, e.clientY);
+      if (c && c.dataset.stage !== drag.card.dataset.stage) c.classList.add('dropTarget');
+    }, { passive: false });
+    document.addEventListener('pointerup', function (e) { if (drag && e.pointerId === drag.pointerId) endDrag(true, e.clientX, e.clientY); });
+    document.addEventListener('pointercancel', function (e) { if (drag && e.pointerId === drag.pointerId) endDrag(false, e.clientX, e.clientY); });
+    document.addEventListener('touchmove', function (e) { if (drag && drag.active && e.cancelable) e.preventDefault(); }, { passive: false });
+    document.addEventListener('contextmenu', function (e) { if (drag && drag.active) e.preventDefault(); });
+    cols.addEventListener('dragstart', function (e) { if (e.target.closest('.card')) e.preventDefault(); });
+  }
+
+  // Gentle auto-refresh on the board so new texts show up; paused while editing.
+  var secs = window.CRM_REFRESH || 0;
+  if (secs > 0) {
+    setInterval(function () {
+      if (sheet && sheet.classList.contains('open')) return;
+      if (drag && drag.active) return;
+      if (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+      location.reload();
+    }, secs * 1000);
+  }
+})();

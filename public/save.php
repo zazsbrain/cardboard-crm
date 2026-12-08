@@ -1,0 +1,128 @@
+<?php
+declare(strict_types=1);
+require __DIR__ . '/../src/bootstrap.php';
+require_login();
+$in = request_input();
+require_csrf($in);
+
+$action = (string)($in['action'] ?? '');
+if (is_demo()) {
+    $in = demo_guard($action, $in);
+}
+$id = (string)($in['id'] ?? '');
+$stages = pipeline()['stages'];
+$ok = false;
+$redirect = 'index.php';
+
+switch ($action) {
+    case 'create':
+        $id = lead_create($in);
+        $ok = true;
+        $redirect = 'lead.php?id=' . urlencode($id);
+        break;
+
+    case 'status':
+        $new = (string)($in['status'] ?? '');
+        if (isset($stages[$new])) {
+            $ok = lead_update($id, function (array &$l) use ($new, $stages) {
+                if (($l['status'] ?? '') !== $new) {
+                    timeline_add($l, 'Stage', 'Moved to ' . $stages[$new]['label']);
+                }
+                $l['status'] = $new;
+                if (!$stages[$new]['outcomes']) {
+                    unset($l['outcome']);
+                }
+            });
+        }
+        break;
+
+    case 'urgent':
+        $ok = lead_update($id, function (array &$l) {
+            $l['urgent'] = empty($l['urgent']);
+        });
+        break;
+
+    case 'note': // the short "next step" note shown on the card
+        $note = clean_text($in['note'] ?? '', 2000);
+        $ok = lead_update($id, function (array &$l) use ($note) {
+            $l['note'] = $note;
+            $l['note_updated_at'] = date('c');
+        });
+        break;
+
+    case 'add_note': // a timeline entry
+        $body = clean_text($in['body'] ?? '');
+        if ($body !== '') {
+            $ok = lead_update($id, fn(array &$l) => timeline_add($l, 'Note', $body));
+        }
+        $redirect = 'lead.php?id=' . urlencode($id);
+        break;
+
+    case 'add_contact':
+        $c = [
+            'name'  => clean_text($in['contact_name'] ?? '', 200),
+            'role'  => clean_text($in['contact_role'] ?? '', 100),
+            'phone' => clean_text($in['contact_phone'] ?? '', 40),
+        ];
+        if ($c['name'] !== '' || $c['phone'] !== '') {
+            $ok = lead_update($id, function (array &$l) use ($c) {
+                $l['contacts'][] = $c;
+            });
+        }
+        $redirect = 'lead.php?id=' . urlencode($id);
+        break;
+
+    case 'update':
+        $status = (string)($in['status'] ?? '');
+        $ok = lead_update($id, function (array &$l) use ($in, $status, $stages) {
+            foreach (['name' => 200, 'company' => 200, 'phone' => 40, 'email' => 200, 'summary' => 5000] as $f => $max) {
+                if (array_key_exists($f, $in)) {
+                    $l[$f] = clean_text($in[$f], $max);
+                }
+            }
+            if (array_key_exists('note', $in) && clean_text($in['note'], 2000) !== ($l['note'] ?? '')) {
+                $l['note'] = clean_text($in['note'], 2000);
+                $l['note_updated_at'] = date('c');
+            }
+            if (isset($stages[$status]) && ($l['status'] ?? '') !== $status) {
+                timeline_add($l, 'Stage', 'Moved to ' . $stages[$status]['label']);
+                $l['status'] = $status;
+            }
+            $outs = $stages[stage_of($l)]['outcomes'];
+            $o = (string)($in['outcome'] ?? '');
+            if ($outs && in_array($o, $outs, true)) {
+                $l['outcome'] = $o;
+            } elseif (!$outs || $o === '') {
+                unset($l['outcome']);
+            }
+        });
+        $redirect = 'lead.php?id=' . urlencode($id);
+        break;
+
+    case 'attach':
+        $ok = inbox_attach((string)($in['item_id'] ?? ''), (string)($in['lead_id'] ?? ''));
+        $redirect = 'inbox.php';
+        break;
+
+    case 'create_from_item':
+        $item = null;
+        foreach (inbox_items() as $i) {
+            if ($i['id'] === ($in['item_id'] ?? '')) {
+                $item = $i;
+            }
+        }
+        if ($item) {
+            $newId = lead_create(['name' => clean_text($in['name'] ?? '') ?: 'New ' . cfg()['record_word'], 'phone' => $item['from'] ?? '']);
+            $ok = inbox_attach($item['id'], $newId);
+            $redirect = 'lead.php?id=' . urlencode($newId);
+        }
+        break;
+}
+
+if (is_json_request()) {
+    header('Content-Type: application/json');
+    http_response_code($ok ? 200 : 400);
+    echo json_encode(['ok' => $ok, 'id' => $id]);
+    exit;
+}
+header('Location: ' . $redirect, true, 303);

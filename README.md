@@ -1,0 +1,195 @@
+# CardBoard CRM
+
+A phone-first board CRM for small teams. Each person or family is a card. Tap a stage to move it, tap the red dot to flag it, and tap the note to write the next step. Texts and voicemails can drop straight onto the right card (Twilio, optional).
+
+- **No database to install.** PHP 8.1+ and plain JSON files, written with file locks.
+- **Made for iPhone and iPad.** Big touch targets, a sticky header, and a bottom-sheet note editor.
+- **Show or hide columns.** The pill bar at the top (stage name, colored dot, count, plus **All**) turns each column on or off. Tap several pills; the columns that stay expand to fill the width. Your choice is remembered in that browser. The pills are buttons, so they work with touch, mouse and keyboard.
+- **Move cards two ways.** Pick a stage in the dropdown on a card, or drag the card to another column (mouse, pen or touch: on a phone or iPad press and hold the card for a moment, then drag). The target column lights up. You cannot drop a card into a hidden column, but the dropdown still offers every stage.
+- **Color-coded columns.** Every stage is its own column with its own color, so you see the whole pipeline at a glance. On an iPad in landscape all columns sit side by side. On an iPhone you swipe sideways, one column at a time, and each column's colored header stays at the top as you scroll.
+- **Config-driven.** Name, colors, timezone, phone numbers and pipeline stages (labels and a color for each) are all set in one `config.php`. It ships with two presets:
+  - `care-placement`: New → Contacted → Consult → Placed → Done, five columns (green, blue, purple, teal, grey).
+  - `rainbow-sales`: seven rainbow columns (New Lead → Waiting → Mockup Needed → Mockup in Progress → Mockup Delivered → Proposal → Closed, with Won/Lost).
+- **Secure by default.** Login is always on and CSRF tokens are checked on every change. Twilio webhooks verify `X-Twilio-Signature`. Data lives outside the web root.
+
+**Live demo:** <https://cardboard.askzaz.com>. Click **Try the demo**. No password is needed. It holds made-up data that resets every night.
+
+**iPad, landscape: every stage is its own color, all side by side. The pills at the top show or hide columns, and cards can be dragged between columns**
+
+<img src="docs/screenshots/board-care-placement-ipad.png" alt="Care placement board on iPad: pill bar and five colored columns" width="640">
+
+<img src="docs/screenshots/board-care-placement-hidden-ipad.png" alt="The same board with two columns hidden by their pills" width="640">
+
+<img src="docs/screenshots/board-rainbow-sales-ipad.png" alt="Rainbow sales board on iPad: seven colored columns" width="640">
+
+**iPhone: swipe sideways, colored headers stay in view**
+
+<img src="docs/screenshots/board-care-placement-iphone.png" alt="Care placement board on iPhone" width="260"> <img src="docs/screenshots/board-rainbow-sales-iphone.png" alt="Rainbow sales board on iPhone" width="260">
+
+## What you need
+- A small Linux server or VPS with **nginx** (or Apache) and **PHP 8.1 or newer** with `php-fpm` and `php-mbstring`
+- A domain or subdomain with HTTPS (for example from Let's Encrypt)
+- Optional: a Twilio phone number for calls, texts and voicemail
+
+## Install (one paste per step)
+These steps are written to be pasted one at a time into a terminal, including an iPad SSH app. Every command is complete. Nothing needs editing before you paste, except the ones marked ✏️.
+
+**0. Point your domain at the server** ✏️. At your DNS provider, add an `A` record for the name you want (for example `crm.example.com`) with the server's IP address. Then check it from anywhere; the answer must show your server's IP before step 7 will work:
+```bash
+curl -s "https://dns.google/resolve?name=crm.example.com&type=A"
+```
+
+**1. Install PHP, git and certbot** (Ubuntu/Debian). `--no-upgrade` adds only what is missing and leaves everything already installed alone. Installing a PHP extension restarts `php-fpm`, so other PHP sites on the server blink for a second.
+```bash
+sudo apt-get update && sudo apt-get install -y --no-upgrade php-fpm php-cli php-mbstring git nginx certbot python3-certbot-nginx && php -v | head -1 && ls /run/php/
+```
+
+**2. Download the app** to `/srv/cardboard-crm`:
+```bash
+sudo git clone https://github.com/zazsbrain/cardboard-crm.git /srv/cardboard-crm && cd /srv/cardboard-crm && sudo cp config.example.php config.php
+```
+
+**3. Create your password.** Type it when asked. It is not shown or saved.
+```bash
+cd /srv/cardboard-crm && php tools/hash_password.php
+```
+It prints one line that starts with `'admin_password_hash' =>`. Keep it on screen for the next step. (Scripts can pipe the password in instead: `printf '%s\n' "$PASSWORD" | php tools/hash_password.php`.)
+
+**4. Edit the settings** ✏️:
+```bash
+sudo nano /srv/cardboard-crm/config.php
+```
+Paste the password line over the empty `admin_password_hash` line. Set `name`, `timezone`, colors and `pipeline` (`care-placement` or `rainbow-sales`). Save with Ctrl-O, Enter, then Ctrl-X.
+
+**5. Lock down the files.** The web server can write only to `data/`, and `config.php` is private. Safe to run again after every update:
+```bash
+cd /srv/cardboard-crm && sudo chown -R root:www-data . && sudo chmod -R u=rwX,g=rX,o= . && sudo chmod -R g+rwX data && sudo chmod 2770 data && sudo chmod 640 config.php
+```
+
+**6. Optional: try it with demo data** (made-up people and numbers). Skip this for a real install, or clear it later with step 9.
+```bash
+cd /srv/cardboard-crm && sudo -u www-data php tools/seed_demo.php
+```
+
+**7a. Get the HTTPS certificate** ✏️ (change `crm.example.com`). This backs up `/etc/nginx`, adds a small temporary HTTP-only site so certbot can prove you own the name, then gets the certificate. It does not touch your other sites.
+```bash
+D=crm.example.com; sudo tar -czf /var/backups/nginx-backup-$(date +%Y%m%d_%H%M%S).tar.gz -C /etc nginx && printf 'server {\n    listen 80;\n    listen [::]:80;\n    server_name %s;\n    root /srv/cardboard-crm/public;\n    location / { return 404; }\n}\n' "$D" | sudo tee /etc/nginx/sites-available/cardboard-crm.conf >/dev/null && sudo ln -sf /etc/nginx/sites-available/cardboard-crm.conf /etc/nginx/sites-enabled/ && sudo nginx -t && sudo systemctl reload nginx && sudo certbot certonly --nginx -d "$D"
+```
+
+**7b. Switch the site to the real config** ✏️ (same name). It fills in your domain and PHP version from `deploy/nginx.example.conf`, tests it, and puts the temporary file back if the test fails:
+```bash
+D=crm.example.com; V=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;'); F=/etc/nginx/sites-available/cardboard-crm.conf; sudo cp $F /var/backups/cardboard-crm.conf.bak && sed -e "s/crm\.example\.com/$D/g" -e "s/php8\.3-fpm/php$V-fpm/" /srv/cardboard-crm/deploy/nginx.example.conf | sudo tee $F >/dev/null && { sudo nginx -t && sudo systemctl reload nginx && echo "OK: https://$D"; } || { sudo cp /var/backups/cardboard-crm.conf.bak $F; echo "nginx test failed, temporary config restored"; }
+```
+Certbot renews the certificate on its own. Apache users: serve `public/` as the document root and keep everything else outside it.
+
+**8. Open your site** (for example `https://crm.example.com`; `curl -sI https://crm.example.com/login.php | head -1` should say 200) and log in as `admin`, or as whatever you set for `admin_user`.
+
+**9. Start fresh after the demo.** This backs up first, then empties the data folder:
+```bash
+cd /srv/cardboard-crm && sudo bash tools/backup.sh && sudo find data -type f ! -name .gitkeep -delete
+```
+
+On an iPhone or iPad, open the site in Safari and use **Share → Add to Home Screen** to get an app icon.
+
+## Try it locally in one line
+```bash
+cp config.example.php config.php && php tools/seed_demo.php && php -S 127.0.0.1:8000 -t public
+```
+Set a password first (step 3) and put it in `config.php`, then open http://127.0.0.1:8000.
+
+## Calls, texts and voicemail (optional)
+See [docs/twilio.md](docs/twilio.md). In short: set `public_base_url`, `twilio_auth_token`, `twilio_number` and (optionally) `forward_to_number` in `config.php`. Then point your Twilio number's webhooks at:
+
+| Twilio setting | URL |
+|---|---|
+| A call comes in | `https://crm.example.com/webhooks/twilio_voice.php` |
+| A message comes in | `https://crm.example.com/webhooks/twilio_sms.php` |
+
+Here is what happens:
+- A text or voicemail from a number already on a card goes onto that card's timeline and flags it urgent.
+- Anything from an unknown number waits in the **Inbox**. From there you can attach it to a card or turn it into a new one.
+- While the token is empty, the webhooks are switched off.
+
+Outgoing Call/Text buttons use your phone's own dialer and Messages app (`tel:` and `sms:` links), so no texting registration is needed for those.
+
+## Your own pipeline
+Add a preset to the `presets` list in `config.php` and set `pipeline` to its name:
+```php
+'my-pipeline' => [
+    'stages' => [
+        ['id' => 'new',    'label' => 'New',    'emoji' => '🟢', 'color' => '#3fa66b'],
+        ['id' => 'booked', 'label' => 'Booked', 'emoji' => '📅', 'color' => '#3272bd'],
+        ['id' => 'closed', 'label' => 'Closed', 'color' => '#334155', 'outcomes' => ['Won', 'Lost']],
+    ],
+],
+```
+Each stage becomes a column in the color you give it (any `#rrggbb`; the header text switches between white and dark by itself so it stays readable). Use a different color for every stage. The first stage is where new records start. If you rename or remove a stage, cards still sitting in it show up in the first stage until you move them.
+
+## Backups
+```bash
+cd /srv/cardboard-crm && sudo bash tools/backup.sh
+```
+This writes `backups/crm_data_<timestamp>.tar.gz`, plus a `.sha256` for the archive and one for each data file. To check a backup later:
+```bash
+cd /srv/cardboard-crm/backups && sha256sum -c crm_data_*.tar.gz.sha256
+```
+
+## Public demo mode (optional)
+Want a "try it" site like the [live demo](https://cardboard.askzaz.com)? Demo mode adds a **Try the demo** button to the login page. It signs a visitor in with no password, shows a banner saying the data is fake and resets nightly, and lets them use the board normally (move cards, add notes, create records). It is **off by default** (`'demo_mode' => false` in `config.example.php`).
+
+**Use it only on a separate, throwaway install.** The nightly reset replaces *all* data, so `tools/reset_demo.php` refuses to run unless `demo_mode` is on.
+
+What demo visitors can and cannot do:
+- They can: move cards, flag urgent, edit next-step notes, add timeline notes and contacts, create records, attach inbox items.
+- They cannot: open the admin Status page, or run any other action (those answer 403). There are no settings or password screens in the app, and those live in `config.php`, which is never served.
+- Twilio is forced off while demo mode is on, even if a token is configured.
+- Limits (all in `config.php`): 40 records in total, 500 characters per note, 40 timeline entries and 8 contacts per record, 60 saves per 10 minutes for each demo session (and three times that for each visitor address), 30 demo sign-ins per hour for each visitor address, and a demo sign-in lasts 12 hours. The visitor address is stored only as a hash.
+- All text is escaped when shown. The app accepts no file uploads at all.
+- The admin login keeps working as before, next to the demo button.
+
+**Turn it on** ✏️ (edit `config.php`, set `'demo_mode' => true`, and keep `'pipeline'` on the preset you want shown). Then load the demo data:
+```bash
+sudo nano /srv/cardboard-crm/config.php
+```
+```bash
+cd /srv/cardboard-crm && sudo -u www-data php tools/reset_demo.php
+```
+
+**Reset every night at 3:00 AM (server time).** This adds one small file in `/etc/cron.d/` that runs the reset as the web user, and a log file. It touches no other cron job:
+```bash
+sudo touch /var/log/cardboard-crm-demo-reset.log && sudo chown www-data:www-data /var/log/cardboard-crm-demo-reset.log && printf '0 3 * * * www-data %s /srv/cardboard-crm/tools/reset_demo.php >> /var/log/cardboard-crm-demo-reset.log 2>&1\n' "$(command -v php)" | sudo tee /etc/cron.d/cardboard-crm-demo >/dev/null && sudo chmod 644 /etc/cron.d/cardboard-crm-demo && cat /etc/cron.d/cardboard-crm-demo
+```
+Server time is usually UTC. To use your own time zone, add a line `CRON_TZ=America/Los_Angeles` (any zone name) at the top of `/etc/cron.d/cardboard-crm-demo`. Check the last reset with `tail -3 /var/log/cardboard-crm-demo-reset.log`. To turn the demo off, set `'demo_mode' => false` and delete `/etc/cron.d/cardboard-crm-demo`.
+
+## Project layout
+```
+public/          the only folder the web server serves (pages, assets, webhooks/)
+src/             shared PHP: config, storage, login + CSRF, demo mode, Twilio checks, views
+tools/           hash_password.php, seed_demo.php, reset_demo.php, backup.sh, scrub_check.sh
+tests/           smoke_test.sh (end-to-end test against PHP's built-in server)
+deploy/          nginx example
+docs/            Twilio guide, screenshots
+data/            your records (git-ignored; only .gitkeep is committed)
+config.example.php   copy to config.php (git-ignored)
+```
+
+## Tests
+```bash
+bash tests/smoke_test.sh care-placement && bash tests/smoke_test.sh rainbow-sales
+```
+Each run lints every PHP file and starts a throwaway server with synthetic data. It then tests login, the board, the lead page, notes, stage changes, CSRF rejection and signed or unsigned Twilio webhooks. It also runs the app twice more: with demo mode off (nothing demo-related is reachable) and with demo mode on (demo sign-in, banner, limits, admin-only pages closed, escaping of hostile text, Twilio off, nightly reset). It prints the path of a timestamped TXT report and PASS or FAIL.
+
+## Before you publish a fork
+```bash
+bash tools/scrub_check.sh
+```
+This flags Twilio IDs, keys, password hashes, real-looking phone numbers (anything except fictional 555-01xx), emails outside example.com, IP addresses, non-example domains and home paths. To check your own private words (names, domains, server paths) too, list them one per line in a file **outside** the repo and run:
+```bash
+SCRUB_TERMS_FILE=~/my_private_terms.txt bash tools/scrub_check.sh
+```
+
+## Security notes
+See [SECURITY.md](SECURITY.md). Always run it over HTTPS. Keep `config.php` and `data/` out of git (the included `.gitignore` already does this). Back up `data/` regularly.
+
+## License
+MIT. See [LICENSE](LICENSE). Twilio is a third-party service with its own terms and is not part of this project.
