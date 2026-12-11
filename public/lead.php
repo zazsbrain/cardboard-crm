@@ -58,6 +58,10 @@ page_start((string)$lead['name']);
       <label>Company / family<input name="company" value="<?= h($lead['company'] ?? '') ?>"></label>
       <label>Phone<input name="phone" type="tel" value="<?= h($lead['phone'] ?? '') ?>"></label>
       <label>Email<input name="email" type="email" value="<?= h($lead['email'] ?? '') ?>"></label>
+      <?php $fuNow = followup_parse($lead['followup_at'] ?? null) ?? ''; $fuInfo = followup_info($fuNow, date('Y-m-d')); ?>
+      <label>Follow-up date<?= $fuInfo ? ' · ' . h($fuInfo['title']) : '' ?>
+        <input name="followup_at" type="date" value="<?= h($fuNow) ?>">
+      </label>
       <label>Stage
         <select name="status">
           <?php foreach ($stages as $st): ?><option value="<?= h($st['id']) ?>" <?= $st['id'] === $s ? 'selected' : '' ?>><?= h(trim($st['emoji'] . ' ' . $st['label'])) ?></option><?php endforeach; ?>

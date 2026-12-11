@@ -11,6 +11,34 @@ if (is_demo()) {
 }
 $id = (string)($in['id'] ?? '');
 $stages = pipeline()['stages'];
+
+/** Refuse a bad request (HTTP 400) with a short reason, as JSON for the board and plain text for forms. */
+function bad_request(string $message): never
+{
+    http_response_code(400);
+    if (is_json_request()) {
+        header('Content-Type: application/json');
+        exit(json_encode(['ok' => false, 'error' => $message]));
+    }
+    header('Content-Type: text/plain; charset=utf-8');
+    exit($message);
+}
+
+// Follow-up date: validated before anything is saved. '' or null clears it; otherwise a real YYYY-MM-DD date.
+$followup = null; // null = this request does not touch the follow-up date
+if ($action === 'followup' || array_key_exists('followup_at', $in)) {
+    $followup = array_key_exists('followup_at', $in) ? followup_parse($in['followup_at']) : null;
+    if ($followup === null) {
+        bad_request('Follow-up must be a real date written YYYY-MM-DD, or empty to clear it.');
+    }
+}
+$apply_followup = function (array &$l) use ($followup): void {
+    if ($followup === '') {
+        unset($l['followup_at']);
+    } elseif ($followup !== null) {
+        $l['followup_at'] = $followup;
+    }
+};
 $ok = false;
 $redirect = 'index.php';
 
@@ -50,6 +78,10 @@ switch ($action) {
         });
         break;
 
+    case 'followup': // the follow-up date on the card ('' clears it)
+        $ok = lead_update($id, $apply_followup);
+        break;
+
     case 'add_note': // a timeline entry
         $body = clean_text($in['body'] ?? '');
         if ($body !== '') {
@@ -74,12 +106,13 @@ switch ($action) {
 
     case 'update':
         $status = (string)($in['status'] ?? '');
-        $ok = lead_update($id, function (array &$l) use ($in, $status, $stages) {
+        $ok = lead_update($id, function (array &$l) use ($in, $status, $stages, $apply_followup) {
             foreach (['name' => 200, 'company' => 200, 'phone' => 40, 'email' => 200, 'summary' => 5000] as $f => $max) {
                 if (array_key_exists($f, $in)) {
                     $l[$f] = clean_text($in[$f], $max);
                 }
             }
+            $apply_followup($l);
             if (array_key_exists('note', $in) && clean_text($in['note'], 2000) !== ($l['note'] ?? '')) {
                 $l['note'] = clean_text($in['note'], 2000);
                 $l['note_updated_at'] = date('c');
@@ -122,7 +155,7 @@ switch ($action) {
 if (is_json_request()) {
     header('Content-Type: application/json');
     http_response_code($ok ? 200 : 400);
-    echo json_encode(['ok' => $ok, 'id' => $id]);
+    echo json_encode(['ok' => $ok, 'id' => $id] + ($followup !== null ? ['followup_at' => $followup] : []));
     exit;
 }
 header('Location: ' . $redirect, true, 303);

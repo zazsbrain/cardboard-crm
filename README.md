@@ -6,6 +6,7 @@ A phone-first board CRM for small teams. Each person or family is a card. Tap a 
 - **Made for iPhone and iPad.** Big touch targets, a sticky header, and a bottom-sheet note editor.
 - **Show or hide columns.** The pill bar at the top (stage name, colored dot, count, plus **All**) turns each column on or off. Tap several pills; the columns that stay expand to fill the width. Your choice is remembered in that browser. The pills are buttons, so they work with touch, mouse and keyboard.
 - **Move cards two ways.** Pick a stage in the dropdown on a card, or drag the card to another column (mouse, pen or touch: on a phone or iPad press and hold the card for a moment, then drag). The target column lights up. You cannot drop a card into a hidden column, but the dropdown still offers every stage.
+- **Follow-up dates.** Give any card a follow-up date in two taps: **Tomorrow**, **+3 days**, **Next Mon**, **Clear**, or any date from the date picker. Cards show a red **Overdue · Dec 9** badge, an amber **Due today** badge, or a quiet **Follow-up · Dec 14** badge. The **Due** pill at the top (with a count) shows only the cards that are overdue or due today, in every column, until you tap it again. See [Follow-up dates](#follow-up-dates).
 - **Color-coded columns.** Every stage is its own column with its own color, so you see the whole pipeline at a glance. On an iPad in landscape all columns sit side by side. On an iPhone you swipe sideways, one column at a time, and each column's colored header stays at the top as you scroll.
 - **Config-driven.** Name, colors, timezone, phone numbers and pipeline stages (labels and a color for each) are all set in one `config.php`. It ships with two presets:
   - `care-placement`: New → Contacted → Consult → Placed → Done, five columns (green, blue, purple, teal, grey).
@@ -97,6 +98,21 @@ cp config.example.php config.php && php tools/seed_demo.php && php -S 127.0.0.1:
 ```
 Set a password first (step 3) and put it in `config.php`, then open http://127.0.0.1:8000.
 
+## Follow-up dates
+Each record can carry one optional `followup_at` date (`YYYY-MM-DD`). Records without one work exactly as before, so there is nothing to migrate when you update.
+
+- **Set it:** tap the badge on a card (it reads **+ Follow-up** when no date is set). The bottom sheet has one-tap **Tomorrow**, **+3 days**, **Next Mon** (the next upcoming Monday; on a Monday it means a week from today) and **Clear**, plus a native date field for any other day. The badge and the **Due** count update at once, with no page reload. The lead page has the same date field.
+- **Read it:** red **Overdue · Dec 9** (the date is in the past), amber **Due today**, grey **Follow-up · Dec 14** (still to come). Tap or hover for "2 days overdue".
+- **Focus it:** the **Due** pill at the top shows how many cards are overdue or due today and glows red when something is overdue. Turn it on and every column keeps its color but shows only those cards, with the column counts and "No follow-ups due" messages to match. It is a normal button (`aria-pressed`), works with touch, mouse and keyboard, combines with the column show/hide pills, and is remembered in that browser.
+- **Which "today"?** The server's date in the `timezone` from `config.php`, so every device agrees on what is due.
+- **Safe by design:** dates are checked on the server. Only a real calendar date is accepted (`2026-02-30` is refused with HTTP 400); an empty value or `null` clears it. Saves need the CSRF token like every other change, and demo visitors share the same save limits.
+
+For an API call, send JSON to `save.php` with the `X-CSRF-Token` header: `{"action":"followup","id":"<record id>","followup_at":"2026-12-14"}`. Use `""` or `null` to clear. The demo seed (`tools/seed_demo.php`, also used by the nightly reset) dates its follow-ups from today: a few overdue, one due today and a few upcoming.
+
+<img src="docs/screenshots/followups-board-ipad.png" alt="Care placement board on iPad with red Overdue, amber Due today and grey upcoming follow-up badges" width="640">
+
+<img src="docs/screenshots/followups-due-filter-ipad.png" alt="The same board with the Due pill on: only overdue and due-today cards remain, columns keep their colors" width="640"> <img src="docs/screenshots/followups-sheet-iphone.png" alt="Follow-up bottom sheet on iPhone with Tomorrow, +3 days, Next Mon, Clear and a date field" width="260">
+
 ## Calls, texts and voicemail (optional)
 See [docs/twilio.md](docs/twilio.md). In short: set `public_base_url`, `twilio_auth_token`, `twilio_number` and (optionally) `forward_to_number` in `config.php`. Then point your Twilio number's webhooks at:
 
@@ -164,9 +180,9 @@ Server time is usually UTC. To use your own time zone, add a line `CRON_TZ=Ameri
 ## Project layout
 ```
 public/          the only folder the web server serves (pages, assets, webhooks/)
-src/             shared PHP: config, storage, login + CSRF, demo mode, Twilio checks, views
+src/             shared PHP: config, storage, login + CSRF, demo mode, follow-up dates, Twilio checks, views
 tools/           hash_password.php, seed_demo.php, reset_demo.php, backup.sh, scrub_check.sh
-tests/           smoke_test.sh (end-to-end test against PHP's built-in server)
+tests/           smoke_test.sh (end-to-end test against PHP's built-in server), followup_unit_test.php, followup_presets_test.js
 deploy/          nginx example
 docs/            Twilio guide, screenshots
 data/            your records (git-ignored; only .gitkeep is committed)
@@ -177,7 +193,9 @@ config.example.php   copy to config.php (git-ignored)
 ```bash
 bash tests/smoke_test.sh care-placement && bash tests/smoke_test.sh rainbow-sales
 ```
-Each run lints every PHP file and starts a throwaway server with synthetic data. It then tests login, the board, the lead page, notes, stage changes, CSRF rejection and signed or unsigned Twilio webhooks. It also runs the app twice more: with demo mode off (nothing demo-related is reachable) and with demo mode on (demo sign-in, banner, limits, admin-only pages closed, escaping of hostile text, Twilio off, nightly reset). It prints the path of a timestamped TXT report and PASS or FAIL.
+Each run lints every PHP file and starts a throwaway server with synthetic data. It then tests login, the board, the lead page, notes, stage changes, CSRF rejection and signed or unsigned Twilio webhooks. It also runs the app twice more: with demo mode off (nothing demo-related is reachable) and with demo mode on (demo sign-in, banner, limits, admin-only pages closed, escaping of hostile text, Twilio off, nightly reset). It also runs the follow-up unit tests (date validation, overdue / today / upcoming, records without a date, the demo seed's relative dates) and, when Node is installed, `tests/followup_presets_test.js` (Tomorrow, +3 days, Next Mon, badge wording). It prints the path of a timestamped TXT report and PASS or FAIL.
+
+You can run the follow-up tests on their own: `php tests/followup_unit_test.php` and `node tests/followup_presets_test.js`.
 
 ## Before you publish a fork
 ```bash

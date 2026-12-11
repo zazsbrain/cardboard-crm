@@ -61,6 +61,9 @@
     } else if (action === 'note') {
       e.preventDefault();
       openNote(card);
+    } else if (action === 'followup') {
+      e.preventDefault();
+      openFu(card);
     }
   });
 
@@ -72,7 +75,7 @@
 
   if (sheet) {
     document.getElementById('noteCancel').addEventListener('click', closeNote);
-    shade.addEventListener('click', closeNote);
+    shade.addEventListener('click', function () { closeNote(); closeFu(); });
     document.getElementById('noteSave').addEventListener('click', function () {
       if (!current) return;
       var card = current;
@@ -89,6 +92,108 @@
     });
   }
 
+
+  // ---- Follow-ups: badge on each card, bottom sheet with one-tap presets, "Due" focus filter ----
+  var FU = window.CBFollowup;
+  var TODAY = window.CRM_TODAY || FU.localToday(); // the server's date in the CRM's time zone
+  var DUE_KEY = 'cbcrmDueOnly';
+  var fuSheet = document.getElementById('fuSheet');
+  var fuCard = null;
+
+  function dueOnly() { try { return localStorage.getItem(DUE_KEY) === '1'; } catch (e) { return false; } }
+  function setDueOnly(on) { try { localStorage.setItem(DUE_KEY, on ? '1' : '0'); } catch (e) {} }
+
+  /** Re-count the Due pill and apply or lift the Due filter on every card, column count and pill count. */
+  function applyDue() {
+    var on = dueOnly(), due = 0, overdue = 0, shown = 0;
+    var perStage = {};
+    document.querySelectorAll('.column .card').forEach(function (c) {
+      var st = FU.state(c.dataset.followup || '', TODAY);
+      var isDue = st === 'overdue' || st === 'today';
+      if (isDue) due++;
+      if (st === 'overdue') overdue++;
+      var show = !on || isDue;
+      c.classList.toggle('fuHidden', !show);
+      if (show) { shown++; var s = c.dataset.stage; perStage[s] = (perStage[s] || 0) + 1; }
+    });
+    document.querySelectorAll('.column').forEach(function (col) {
+      var n = perStage[col.dataset.stage] || 0;
+      var count = col.querySelector('.count');
+      if (count) count.textContent = String(n);
+      var empty = col.querySelector('.colEmptyAll');
+      if (empty) empty.hidden = on; // a truly empty column says "Nothing here"; under the filter it says "No follow-ups due"
+      var none = col.querySelector('.colEmptyDue');
+      if (none) none.hidden = !(on && n === 0);
+    });
+    document.querySelectorAll('.pill[data-toggle]').forEach(function (b) {
+      var id = b.dataset.toggle, n = b.querySelector('.n');
+      if (id === 'due') {
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        b.classList.toggle('hasOverdue', overdue > 0);
+        if (n) n.textContent = String(due);
+      } else if (n) {
+        n.textContent = String(id === 'all' ? shown : (perStage[id] || 0));
+      }
+    });
+  }
+
+  function badgeFor(card, date) {
+    var d = FU.describe(date, TODAY);
+    var b = card.querySelector('.fuBadge');
+    if (!b) return;
+    b.className = 'fuBadge fu-' + (d.state || 'none');
+    b.textContent = d.text;
+    b.title = d.title;
+    b.setAttribute('aria-label', 'Follow-up: ' + (d.state ? d.text + ' (' + d.title + ')' : 'none set') + '. Tap to change.');
+  }
+
+  function openFu(card) {
+    fuCard = card;
+    var cur = card.dataset.followup || '';
+    document.getElementById('fuName').textContent = card.dataset.name || '';
+    var d = FU.describe(cur, TODAY);
+    document.getElementById('fuCurrent').textContent = d.state ? 'Now: ' + d.text + (d.state === 'today' ? '' : ' · ' + d.title) : 'No follow-up date yet.';
+    document.getElementById('fuDate').value = FU.valid(cur) ? cur : '';
+    var p = FU.presets(TODAY);
+    fuSheet.querySelectorAll('.fuPreset').forEach(function (b) {
+      var v = p[b.dataset.preset];
+      if (v) b.querySelector('small').textContent = FU.nice(v);
+    });
+    shade.style.display = 'block';
+    fuSheet.classList.add('open');
+  }
+  function closeFu() {
+    if (!fuSheet) return;
+    fuSheet.classList.remove('open');
+    if (!sheet || !sheet.classList.contains('open')) setTimeout(function () { if (!fuSheet.classList.contains('open') && !(sheet && sheet.classList.contains('open'))) shade.style.display = 'none'; }, 200);
+    fuCard = null;
+  }
+  function saveFu(date) {
+    if (!fuCard) return;
+    var card = fuCard;
+    post({ action: 'followup', id: card.dataset.id, followup_at: date }).then(function (d) {
+      if (!d.ok) return;
+      card.dataset.followup = d.followup_at || '';
+      badgeFor(card, card.dataset.followup);
+      applyDue();
+      closeFu();
+      toast();
+    });
+  }
+  if (fuSheet) {
+    fuSheet.querySelectorAll('.fuPreset').forEach(function (b) {
+      b.addEventListener('click', function () { saveFu(FU.presets(TODAY)[b.dataset.preset]); });
+    });
+    document.getElementById('fuSave').addEventListener('click', function () {
+      var v = document.getElementById('fuDate').value;
+      if (v === '') { closeFu(); return; } // nothing picked: use Clear to remove a date
+      saveFu(v);
+    });
+    document.getElementById('fuCancel').addEventListener('click', closeFu);
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { closeFu(); closeNote(); }
+  });
 
   // ---- Column visibility: top pill bar toggles (remembered per browser) ----
   var pills = document.getElementById('stagePills');
@@ -120,6 +225,7 @@
       var b = e.target.closest('.pill');
       if (!b) return;
       var id = b.dataset.toggle;
+      if (id === 'due') { setDueOnly(!dueOnly()); applyDue(); return; } // a card filter, separate from column show/hide
       var all = Array.prototype.map.call(document.querySelectorAll('.column'), function (c) { return c.dataset.stage; });
       if (id === 'all') { writeHidden([]); applyHidden(); return; }
       var hidden = readHidden();
@@ -131,6 +237,7 @@
     });
     applyHidden();
   }
+  if (pills) applyDue();
 
   // ---- Drag and drop cards between columns (mouse, pen and touch via Pointer Events) ----
   var drag = null;
@@ -230,6 +337,7 @@
   if (secs > 0) {
     setInterval(function () {
       if (sheet && sheet.classList.contains('open')) return;
+      if (fuSheet && fuSheet.classList.contains('open')) return;
       if (drag && drag.active) return;
       if (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
       location.reload();

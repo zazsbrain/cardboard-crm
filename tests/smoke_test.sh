@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end smoke test with synthetic data in a temporary folder. Never touches config.php or data/.
 # Usage: bash tests/smoke_test.sh [care-placement|rainbow-sales]
+# Also runs tests/followup_unit_test.php and (when node is installed) tests/followup_presets_test.js.
 # Prints the path of a timestamped TXT report, then PASS or FAIL.
 set -u   # no pipefail on purpose: "curl | grep -q" gets SIGPIPE when grep exits early and would fail randomly
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -41,6 +42,8 @@ for f in $(cd "$ROOT" && find . -name '*.php' ! -path './.git/*' | sort); do
   php -l "$ROOT/$f" >/dev/null 2>&1; ok $? "php -l $f"
 done
 php "$ROOT/tools/seed_demo.php" "$PRESET" >/dev/null; ok $? "seed demo data"
+php "$ROOT/tests/followup_unit_test.php" > "$TMP/fu_unit.txt" 2>&1; ok $? "follow-ups: unit tests (dates, states, seed dates) pass"
+if command -v node >/dev/null 2>&1; then node "$ROOT/tests/followup_presets_test.js" > "$TMP/fu_js.txt" 2>&1; ok $? "follow-ups: JS preset tests (Tomorrow, +3 days, Next Mon, badges) pass"; else log "SKIP  JS preset tests (node not installed)"; fi
 
 php -S 127.0.0.1:$PORT -t "$ROOT/public" >"$TMP/server.log" 2>&1 &
 SRV=$!
@@ -103,6 +106,75 @@ curl -s -b "$J" "$BASE/index.php" | awk -v st="data-stage=\"$LAST_STAGE\"" 'inde
 post_json "$CSRF" '{"action":"status","id":"demo_002","status":"not_a_stage"}' | grep -q '"ok":false'; ok $? "invalid stage is refused"
 php -r 'require "'"$ROOT"'/src/bootstrap.php"; $l=lead_find("demo_002"); exit(($l["status"]==="'"$LAST_STAGE"'" && $l["note"]==="Smoke test next step") ? 0 : 1);'; ok $? "data file shows new stage and note"
 post_json "$CSRF" '{"action":"urgent","id":"demo_003"}' | grep -q '"ok":true'; ok $? "urgent toggle"
+
+# ---- Follow-up dates and the Due focus filter ----
+fu_code() { curl -s -o /dev/null -w '%{http_code}' -b "$J" -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" -d "$1" "$BASE/save.php"; }
+fu_data() { php -r 'require "'"$ROOT"'/src/bootstrap.php"; $l=lead_find($argv[1]); echo $l["followup_at"] ?? "(none)";' "$1"; }
+fu_rel() { php -r 'require "'"$ROOT"'/src/bootstrap.php"; echo date($argv[2], strtotime($argv[1]));' -- "$1" "${2:-Y-m-d}"; }
+due_n() { curl -s -b "$J" "$BASE/index.php" | grep -o 'class="pill pillDue[^>]*>Due <span class="n">[0-9]*' | grep -o '[0-9]*$'; }
+TODAY_FU="$(fu_rel today)"
+FB="$(curl -s -b "$J" "$BASE/index.php")"
+[ "$(echo "$FB" | grep -o 'class="fuBadge fu-overdue"' | wc -l)" = 2 ]; ok $? "follow-ups: seeded board shows 2 red Overdue badges"
+[ "$(echo "$FB" | grep -o 'class="fuBadge fu-today"' | wc -l)" = 1 ]; ok $? "follow-ups: seeded board shows 1 amber Due today badge"
+[ "$(echo "$FB" | grep -o 'class="fuBadge fu-upcoming"' | wc -l)" = 2 ]; ok $? "follow-ups: seeded board shows 2 muted upcoming badges"
+echo "$FB" | grep -q 'class="fuBadge fu-none"'; ok $? "follow-ups: records without a date show a quiet '+ Follow-up' button (backward compatible)"
+echo "$FB" | grep -q "Overdue · $(fu_rel '-2 days' 'M j')"; ok $? "follow-ups: Overdue badge text names the date"
+echo "$FB" | grep -q '>Due today</button>'; ok $? "follow-ups: Due today badge text"
+echo "$FB" | grep -q '<button type="button" class="pill pillDue hasOverdue" data-toggle="due" aria-pressed="false"'; ok $? "follow-ups: top-bar Due pill is a button with aria-pressed, highlighted while something is overdue"
+[ "$(due_n)" = 3 ]; ok $? "follow-ups: Due pill counts overdue + due today (3)"
+echo "$FB" | grep -q "window.CRM_TODAY = \"$TODAY_FU\""; ok $? "follow-ups: page hands the server's date to the browser ($TODAY_FU)"
+SEED1="$(fu_data demo_001)"
+echo "$FB" | grep -q "data-id=\"demo_001\" data-name=\"[^\"]*\" data-note=\"[^\"]*\" data-followup=\"$SEED1\""; ok $? "follow-ups: card carries its date (demo_001 = $SEED1)"
+[ "$(echo "$FB" | grep -o 'data-preset="[a-z0-9]*"' | sort -u | tr '\n' ' ')" = 'data-preset="clear" data-preset="nextmon" data-preset="plus3" data-preset="tomorrow" ' ]; ok $? "follow-ups: bottom sheet has Tomorrow, +3 days, Next Mon and Clear"
+echo "$FB" | grep -q 'id="fuDate"' && echo "$FB" | grep -q 'type="date"'; ok $? "follow-ups: bottom sheet has a native date input"
+[ "$(echo "$FB" | grep -o 'class="colEmpty colEmptyDue"' | wc -l)" = "$NSTAGES" ]; ok $? "follow-ups: every column has a 'No follow-ups due' message for the Due filter"
+echo "$FB" | grep -n 'assets/followup.js\|assets/app.js' | head -2 | tr -d '\n' | grep -q 'followup.js.*app.js'; ok $? "follow-ups: followup.js loads before app.js"
+grep -q 'cbcrmDueOnly' "$ROOT/public/assets/app.js" && grep -q "fuHidden" "$ROOT/public/assets/app.js" && grep -q "fuHidden" "$ROOT/public/assets/app.css"; ok $? "follow-ups: Due filter is remembered (localStorage) and hides non-due cards"
+curl -s -b "$J" "$BASE/lead.php?id=demo_001" | grep -q 'name="followup_at" type="date"'; ok $? "follow-ups: lead page has a follow-up date field"
+# API: valid, invalid, clear
+LEAD_FU="$(php -r 'require "'"$ROOT"'/src/bootstrap.php"; foreach (leads_all() as $l) { if (!isset($l["followup_at"]) && !in_array($l["id"], ["demo_001","demo_002","demo_003"], true)) { echo $l["id"]; break; } }')"
+[ -n "$LEAD_FU" ]; ok $? "follow-ups: found a seeded record without a date to test with ($LEAD_FU)"
+[ "$(fu_data $LEAD_FU)" = "(none)" ]; ok $? "follow-ups: a seeded record without followup_at has no such key (no migration)"
+R1="$(post_json "$CSRF" "{\"action\":\"followup\",\"id\":\"$LEAD_FU\",\"followup_at\":\"$(fu_rel '+3 days')\"}")"
+echo "$R1" | grep -q '"ok":true' && echo "$R1" | grep -q "\"followup_at\":\"$(fu_rel '+3 days')\""; ok $? "follow-ups: valid date saves and is echoed back"
+[ "$(fu_data $LEAD_FU)" = "$(fu_rel '+3 days')" ]; ok $? "follow-ups: data file holds the date"
+[ "$(fu_code "{\"action\":\"followup\",\"id\":\"$LEAD_FU\",\"followup_at\":\"2026-02-30\"}")" = 400 ]; ok $? "follow-ups: 2026-02-30 is refused (400)"
+[ "$(fu_data $LEAD_FU)" = "$(fu_rel '+3 days')" ]; ok $? "follow-ups: refused date changed nothing"
+for bad in '"2026-13-01"' '"2027-02-29"' '"12/09/2026"' '"tomorrow"' '"2026-1-5"' '20261209' '["2026-12-09"]' 'true'; do
+  [ "$(fu_code "{\"action\":\"followup\",\"id\":\"$LEAD_FU\",\"followup_at\":$bad}")" = 400 ]; ok $? "follow-ups: $bad is refused (400)"
+done
+[ "$(fu_code "{\"action\":\"followup\",\"id\":\"$LEAD_FU\"}")" = 400 ]; ok $? "follow-ups: request without followup_at is refused (400), never clears by accident"
+[ "$(fu_code '{"action":"followup","id":"nope","followup_at":"2026-12-09"}')" = 400 ]; ok $? "follow-ups: unknown record is refused (400)"
+[ "$(code -b "$J" -H 'Content-Type: application/json' -d "{\"action\":\"followup\",\"id\":\"$LEAD_FU\",\"followup_at\":\"2030-01-01\"}" "$BASE/save.php")" = 403 ]; ok $? "follow-ups: save without CSRF token is refused (403)"
+[ "$(fu_data $LEAD_FU)" = "$(fu_rel '+3 days')" ]; ok $? "follow-ups: refused saves changed nothing"
+post_json "$CSRF" "{\"action\":\"note\",\"id\":\"$LEAD_FU\",\"note\":\"Keeps its date\"}" >/dev/null
+[ "$(fu_data $LEAD_FU)" = "$(fu_rel '+3 days')" ]; ok $? "follow-ups: editing the note keeps the date"
+post_json "$CSRF" "{\"action\":\"status\",\"id\":\"$LEAD_FU\",\"status\":\"$LAST_STAGE\"}" >/dev/null
+[ "$(fu_data $LEAD_FU)" = "$(fu_rel '+3 days')" ]; ok $? "follow-ups: moving the card keeps the date"
+# Due count and badges update with the data
+post_json "$CSRF" "{\"action\":\"followup\",\"id\":\"$LEAD_FU\",\"followup_at\":\"$TODAY_FU\"}" >/dev/null
+[ "$(due_n)" = 4 ]; ok $? "follow-ups: setting today raises the Due count to 4"
+post_json "$CSRF" "{\"action\":\"followup\",\"id\":\"$LEAD_FU\",\"followup_at\":\"$(fu_rel yesterday)\"}" >/dev/null
+curl -s -b "$J" "$BASE/index.php" | grep -q "Overdue · $(fu_rel yesterday 'M j')"; ok $? "follow-ups: yesterday shows 'Overdue · $(fu_rel yesterday 'M j')'"
+post_json "$CSRF" "{\"action\":\"followup\",\"id\":\"$LEAD_FU\",\"followup_at\":\"$(fu_rel tomorrow)\"}" >/dev/null
+[ "$(due_n)" = 3 ]; ok $? "follow-ups: moving it to tomorrow drops the Due count back to 3"
+post_json "$CSRF" "{\"action\":\"followup\",\"id\":\"$LEAD_FU\",\"followup_at\":null}" | grep -q '"ok":true'; ok $? "follow-ups: null clears"
+[ "$(fu_data $LEAD_FU)" = "(none)" ]; ok $? "follow-ups: cleared record has no followup_at key again"
+post_json "$CSRF" "{\"action\":\"followup\",\"id\":\"$LEAD_FU\",\"followup_at\":\"$(fu_rel '+5 days')\"}" >/dev/null
+post_json "$CSRF" "{\"action\":\"followup\",\"id\":\"$LEAD_FU\",\"followup_at\":\"\"}" | grep -q '"ok":true'; ok $? "follow-ups: empty string clears"
+[ "$(fu_data $LEAD_FU)" = "(none)" ]; ok $? "follow-ups: empty string removed the date"
+# The lead page form
+[ "$(code -b "$J" --data-urlencode "csrf=$CSRF" --data-urlencode action=update --data-urlencode id=$LEAD_FU --data-urlencode "name=Form Renamed" --data-urlencode followup_at=2026-02-30 "$BASE/save.php")" = 400 ]; ok $? "follow-ups: lead form with 2026-02-30 is refused (400)"
+php -r 'require "'"$ROOT"'/src/bootstrap.php"; exit(lead_find("'$LEAD_FU'")["name"] !== "Form Renamed" ? 0 : 1);'; ok $? "follow-ups: refused form saved nothing else either"
+[ "$(code -b "$J" --data-urlencode "csrf=$CSRF" --data-urlencode action=update --data-urlencode id=$LEAD_FU --data-urlencode "name=Form Renamed" --data-urlencode "followup_at=$(fu_rel '+4 days')" "$BASE/save.php")" = 303 ]; ok $? "follow-ups: lead form with a real date saves"
+[ "$(fu_data $LEAD_FU)" = "$(fu_rel '+4 days')" ]; ok $? "follow-ups: form saved the date"
+curl -s -b "$J" "$BASE/lead.php?id=$LEAD_FU" | grep -q "name=\"followup_at\" type=\"date\" value=\"$(fu_rel '+4 days')\""; ok $? "follow-ups: lead page shows the saved date"
+[ "$(code -b "$J" --data-urlencode "csrf=$CSRF" --data-urlencode action=update --data-urlencode id=$LEAD_FU --data-urlencode "followup_at=" "$BASE/save.php")" = 303 ]; ok $? "follow-ups: empty date field in the form clears it"
+[ "$(fu_data $LEAD_FU)" = "(none)" ]; ok $? "follow-ups: form cleared the date"
+# A value someone typed into the data file by hand must never break the board
+php -r 'require "'"$ROOT"'/src/bootstrap.php"; lead_update("'$LEAD_FU'", function(array &$l){ $l["followup_at"]="garbage"; });'
+[ "$(code -b "$J" "$BASE/index.php")" = 200 ] && [ "$(code -b "$J" "$BASE/lead.php?id=$LEAD_FU")" = 200 ]; ok $? "follow-ups: a bad value in the data file is ignored, board and lead page still load"
+php -r 'require "'"$ROOT"'/src/bootstrap.php"; lead_update("'$LEAD_FU'", function(array &$l){ unset($l["followup_at"]); });'
 
 # Twilio webhook: unsigned rejected, signed accepted, known number lands on the timeline.
 [ "$(code -b "$J" --data-urlencode "csrf=$CSRF" --data-urlencode action=add_contact --data-urlencode id=demo_002 --data-urlencode contact_name=Test --data-urlencode contact_role=Helper --data-urlencode "contact_phone=(213) 555-0177" "$BASE/save.php")" = 303 ]; ok $? "add contact"
@@ -177,6 +249,13 @@ dpost "{\"action\":\"status\",\"id\":\"demo_002\",\"status\":\"$LAST_STAGE\"}" |
 dpost '{"action":"note","id":"demo_002","note":"Demo note"}' | grep -q '"ok":true'; ok $? "demo user can edit a card note"
 [ "$(c2 -b "$DJ2" --data-urlencode "csrf=$DCS" --data-urlencode action=add_note --data-urlencode id=demo_002 --data-urlencode "body=Timeline from demo" "$BASE2/save.php")" = 303 ]; ok $? "demo user can add a timeline note"
 dpost '{"action":"urgent","id":"demo_003"}' | grep -q '"ok":true'; ok $? "demo user can toggle urgent"
+
+# demo visitors: same validation, same CSRF, same rate limits
+dpost "{\"action\":\"followup\",\"id\":\"demo_004\",\"followup_at\":\"$(date -d '+3 days' +%Y-%m-%d)\"}" | grep -q '"ok":true'; ok $? "demo user can set a follow-up date"
+[ "$(c2 -b "$DJ2" -H 'Content-Type: application/json' -H "X-CSRF-Token: $DCS" -d '{"action":"followup","id":"demo_004","followup_at":"2026-02-30"}' "$BASE2/save.php")" = 400 ]; ok $? "demo user: invalid follow-up date is refused (400)"
+[ "$(c2 -b "$DJ2" -H 'Content-Type: application/json' -H "X-CSRF-Token: $DCS" -d '{"action":"followup","id":"demo_004","followup_at":"2030-01-01xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}' "$BASE2/save.php")" = 400 ]; ok $? "demo user: over-long follow-up text is refused (400), not trimmed into a date"
+[ "$(c2 -b "$DJ2" -H 'Content-Type: application/json' -d '{"action":"followup","id":"demo_004","followup_at":"2030-01-01"}' "$BASE2/save.php")" = 403 ]; ok $? "demo user: follow-up without CSRF token is refused (403)"
+dpost '{"action":"followup","id":"demo_004","followup_at":null}' | grep -q '"ok":true'; ok $? "demo user can clear a follow-up date"
 # admin-only things are closed to the demo user
 [ "$(c2 -b "$DJ2" "$BASE2/admin.php")" = 403 ]; ok $? "demo user gets 403 on admin.php"
 [ "$(c2 -b "$DJ2" -H 'Content-Type: application/json' -H "X-CSRF-Token: $DCS" -d '{"action":"delete","id":"demo_001"}' "$BASE2/save.php")" = 403 ]; ok $? "demo user cannot run other actions (403)"
@@ -211,6 +290,7 @@ grep -q '127.0.0.1' "$TMP/data_demo/ratelimit.json"; [ $? -ne 0 ]; ok $? "rate-l
 # nightly reset restores the seeded data, clears limits
 CRM_CONFIG="$CONFIG_PATH" php "$ROOT/tools/reset_demo.php" >/dev/null; ok $? "reset_demo.php runs when demo is on"
 CRM_CONFIG="$CONFIG_PATH" php -r 'require "'"$ROOT"'/src/bootstrap.php"; $a=leads_all(); $bad=array_filter($a, fn($l)=>!preg_match("/^demo_\d+$/",$l["id"]) || strpos($l["name"],"<")!==false); exit(count($a)==(int)$argv[1] && !$bad ? 0 : 1);' "$SEEDCOUNT"; ok $? "reset removed visitor changes and restored the seeded records"
+CRM_CONFIG="$CONFIG_PATH" php -r 'require "'"$ROOT"'/src/bootstrap.php"; $l=lead_find("demo_004"); exit(($l["followup_at"] ?? "") === date("Y-m-d", strtotime("+2 days")) ? 0 : 1);'; ok $? "reset restored the seeded follow-up dates, dated from today"
 C4="$(curl -s -c "$TMP/j4" -b "$TMP/j4" "$BASE2/login.php" | csrf_from)"
 [ "$(c2 -c "$TMP/j4" -b "$TMP/j4" --data-urlencode "csrf=$C4" --data-urlencode action=demo "$BASE2/login.php")" = 302 ]; ok $? "demo sign-in works again after reset (limits cleared)"
 DL="$(c2 -b "$DJ2" -c "$DJ2" --data-urlencode "csrf=$DCS" "$BASE2/logout.php")"; [ "$DL" = 302 ]; ok $? "demo user can log out"

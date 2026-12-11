@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — follow-up dates and the Due focus filter (staged, not yet released)
+- Optional `followup_at` (`YYYY-MM-DD`) on each record. Old records and data files work unchanged; there is no migration.
+- New `followup` action in `save.php` (and a date field on the lead page). Strict validation with `DateTime::createFromFormat`: `2026-02-30` and other impossible dates get HTTP 400; `""` or `null` clears. Same CSRF check and demo-mode limits as every other save.
+- Card badges: red **Overdue · Dec 9**, amber **Due today**, grey **Follow-up · Dec 14**, or a quiet **+ Follow-up** button. Tapping one opens a bottom sheet with **Tomorrow**, **+3 days**, **Next Mon**, **Clear** and a native date field. The badge and the Due count update without a reload.
+- **Due** pill in the top bar (count, red glow while something is overdue, `aria-pressed`): shows only overdue and due-today cards in every column, with filtered column counts. Remembered per browser; works with the column pills and drag and drop.
+- Dates use the server's `timezone`, sent to the page as `window.CRM_TODAY`.
+- `tools/seed_demo.php` (and so the nightly `reset_demo.php`) dates the demo follow-ups from today: overdue (-2 and -1 days), due today, upcoming (+2 and +5 days).
+- New files: `src/followup.php`, `public/assets/followup.js`, `tests/followup_unit_test.php`, `tests/followup_presets_test.js`. The smoke test now also covers the follow-up API, board markup and the demo.
+
 ## 0.4.0 — column toggles and drag and drop
 - Top pill bar is back (stage name, colored dot, count, plus All). Each pill shows or hides its column; visible columns expand to fill the width; the choice is remembered per browser (localStorage); at least one column always stays.
 - Drag and drop cards between columns with Pointer Events (mouse, pen, touch with a short press-and-hold). Drop target is highlighted. Same CSRF-protected stage change as the dropdown, which still works.

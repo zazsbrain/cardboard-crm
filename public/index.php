@@ -6,6 +6,10 @@ require_login();
 $p = pipeline();
 $stages = $p['stages'];
 $leads = leads_all();
+$today = date('Y-m-d'); // in the CRM's configured time zone
+$dueCount = followup_due_count($leads, $today);
+$anyOverdue = false;
+foreach ($leads as $l) { $i = followup_info($l['followup_at'] ?? null, $today); if ($i && $i['state'] === 'overdue') { $anyOverdue = true; break; } }
 
 $counts = array_fill_keys(array_keys($stages), 0);
 foreach ($leads as $l) {
@@ -21,7 +25,7 @@ usort($leads, function ($a, $b) {
     return $t($b) <=> $t($a);
 });
 
-function card(array $lead, array $stages): void
+function card(array $lead, array $stages, string $today): void
 {
     $id = (string)$lead['id'];
     $s = stage_of($lead);
@@ -29,9 +33,10 @@ function card(array $lead, array $stages): void
     $note = trim((string)($lead['note'] ?? ''));
     $when = human_time($lead['note_updated_at'] ?? $lead['last_activity'] ?? $lead['updated_at'] ?? null);
     $color = $stages[$s]['color'];
+    $fu = followup_info($lead['followup_at'] ?? null, $today);
     ?>
   <article class="card<?= !empty($lead['urgent']) ? ' urgent' : '' ?>" id="lead-<?= h($id) ?>" style="--stage:<?= h($color) ?>;--on:<?= h(on_color($color)) ?>"
-           data-stage="<?= h($s) ?>" data-id="<?= h($id) ?>" data-name="<?= h($lead['name'] ?? '') ?>" data-note="<?= h($note) ?>">
+           data-stage="<?= h($s) ?>" data-id="<?= h($id) ?>" data-name="<?= h($lead['name'] ?? '') ?>" data-note="<?= h($note) ?>" data-followup="<?= h($fu['date'] ?? '') ?>">
     <button class="urgentDot" data-action="urgent" title="Mark urgent" aria-label="Toggle urgent"><?= !empty($lead['urgent']) ? '🔴' : '⚪' ?></button>
     <div class="cardTop">
       <select class="stagePill" data-action="status" aria-label="Stage">
@@ -44,6 +49,7 @@ function card(array $lead, array $stages): void
     </div>
     <div class="name"><a href="lead.php?id=<?= urlencode($id) ?>"><?= h($lead['name'] ?? 'Unnamed') ?></a></div>
     <?php if (!empty($lead['company'])): ?><div class="sub"><?= h($lead['company']) ?></div><?php endif; ?>
+    <div class="fuRow"><button type="button" class="fuBadge fu-<?= h($fu['state'] ?? 'none') ?>" data-action="followup" title="<?= h($fu['title'] ?? 'Set a follow-up date') ?>" aria-label="Follow-up: <?= h($fu ? $fu['text'] . ' (' . $fu['title'] . ')' : 'none set') ?>. Tap to change."><?= h($fu['text'] ?? '＋ Follow-up') ?></button></div>
     <div class="noteBox" data-action="note" role="button" tabindex="0">
       <div class="noteHead"><span>📝 <?= h(cfg()['note_label']) ?></span><span class="pencil">✏️</span></div>
       <div class="noteText"><?= $note !== '' ? nl2br(h($note)) : '<span class="muted">Tap to add the next step.</span>' ?></div>
@@ -61,6 +67,7 @@ function card(array $lead, array $stages): void
 page_start('Board', 'board');
 ?>
   <nav class="stagePills" id="stagePills" aria-label="Show or hide columns">
+    <button type="button" class="pill pillDue<?= $anyOverdue ? ' hasOverdue' : '' ?>" data-toggle="due" aria-pressed="false" title="Show only follow-ups that are overdue or due today">Due <span class="n"><?= $dueCount ?></span></button>
     <?php foreach ($stages as $st): ?>
     <button type="button" class="pill" data-toggle="<?= h($st['id']) ?>" aria-pressed="true" style="--stage:<?= h($st['color']) ?>"><span class="dot" aria-hidden="true"></span><?= h($st['label']) ?> <span class="n"><?= $counts[$st['id']] ?></span></button>
     <?php endforeach; ?>
@@ -73,8 +80,9 @@ page_start('Board', 'board');
   <?php foreach ($stages as $st): ?>
   <section class="column" data-stage="<?= h($st['id']) ?>" style="--stage:<?= h($st['color']) ?>;--on:<?= h(on_color($st['color'])) ?>">
     <h2><span class="colTitle"><?= h(trim($st['emoji'] . ' ' . $st['label'])) ?></span> <span class="count"><?= $counts[$st['id']] ?></span></h2>
-    <?php $any = false; foreach ($leads as $l) { if (stage_of($l) === $st['id']) { card($l, $stages); $any = true; } } ?>
-    <?php if (!$any): ?><p class="colEmpty">Nothing here</p><?php endif; ?>
+    <?php $any = false; foreach ($leads as $l) { if (stage_of($l) === $st['id']) { card($l, $stages, $today); $any = true; } } ?>
+    <?php if (!$any): ?><p class="colEmpty colEmptyAll">Nothing here</p><?php endif; ?>
+    <p class="colEmpty colEmptyDue" hidden>No follow-ups due</p>
   </section>
   <?php endforeach; ?>
 </div>
@@ -86,5 +94,18 @@ page_start('Board', 'board');
   <textarea id="noteInput" rows="6" placeholder="What happens next?"></textarea>
   <div class="sheetActions"><button class="ghost" id="noteCancel">Cancel</button><button id="noteSave">Save</button></div>
 </div>
+<div class="sheet" id="fuSheet" role="dialog" aria-modal="true" aria-labelledby="fuTitle">
+  <div class="sheetTitle" id="fuTitle">📅 Follow-up · <span id="fuName"></span></div>
+  <div class="fuCurrent" id="fuCurrent"></div>
+  <div class="fuPresets">
+    <button type="button" class="fuPreset" data-preset="tomorrow">Tomorrow<small></small></button>
+    <button type="button" class="fuPreset" data-preset="plus3">+3 days<small></small></button>
+    <button type="button" class="fuPreset" data-preset="nextmon">Next Mon<small></small></button>
+    <button type="button" class="fuPreset fuClear" data-preset="clear">Clear<small>No follow-up</small></button>
+  </div>
+  <label for="fuDate">Or pick any date<input type="date" id="fuDate"></label>
+  <div class="sheetActions"><button type="button" class="ghost" id="fuCancel">Cancel</button><button type="button" id="fuSave">Save date</button></div>
+</div>
+<script>window.CRM_TODAY = <?= json_encode($today) ?>;</script>
 <script>window.CRM_REFRESH = <?= max(0, cfg()['auto_refresh_seconds']) ?>;</script>
 <?php page_end();

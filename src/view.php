@@ -93,6 +93,7 @@ function page_end(): void
 {
     ?>
 <div class="toast" id="toast">Saved ✓</div>
+<script src="assets/followup.js"></script>
 <script src="assets/app.js"></script>
 </body>
 </html>

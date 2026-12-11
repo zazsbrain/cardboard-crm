@@ -94,6 +94,7 @@ audio{width:100%;margin-top:8px}
   .actions{gap:4px;margin-top:6px}
   .card .btn{padding:7px 4px;min-height:38px;font-size:15px}
   .card .btn b{display:none}
+  .fuBadge{font-size:11px;padding:3px 7px;min-height:30px}
   .column h2{font-size:12px;padding:9px 8px}
   .column h2 .count{font-size:12px;min-width:22px;padding:1px 6px}
 }
@@ -118,3 +119,27 @@ audio{width:100%;margin-top:8px}
 .card.dragSource{opacity:.35}
 .dragGhost{position:fixed;left:0;top:0;z-index:3000;pointer-events:none;margin:0!important;opacity:.94;transform-origin:top left;box-shadow:0 18px 40px rgba(0,0,0,.35);rotate:1.5deg}
 .column.dropTarget{outline:4px dashed var(--stage);outline-offset:-6px;background:color-mix(in srgb,var(--stage) 28%,#fff)}
+
+/* Follow-ups: badge on the card, bottom-sheet presets, and the Due focus pill */
+.fuRow{margin-top:8px}
+.fuBadge{display:inline-flex;align-items:center;gap:4px;max-width:100%;border:2px solid transparent;border-radius:999px;padding:5px 12px;min-height:36px;font:inherit;font-size:13px;font-weight:900;line-height:1.15;text-align:left;cursor:pointer}
+.fuBadge.fu-overdue{background:#c81e1e;color:#fff}
+.fuBadge.fu-today{background:#f59e0b;color:#1d2433}
+.fuBadge.fu-upcoming{background:#eef0f3;color:#4b5563;border-color:#d6dae1}
+.fuBadge.fu-none{background:transparent;color:#6b7280;border:2px dashed #cfd3da;font-weight:800}
+.fuBadge:focus-visible,.fuPreset:focus-visible,.pillDue:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.card.fuHidden{display:none}
+.fuCurrent{color:#4b5563;font-weight:700;font-size:14px;margin-bottom:10px}
+.fuPresets{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+@media(max-width:520px){.fuPresets{grid-template-columns:repeat(2,1fr)}}
+.fuPreset{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:60px;padding:8px 6px;border-radius:16px;font-size:16px;background:#fff3d6;border:2px solid var(--accent)}
+.fuPreset small{font-size:12px;font-weight:700;color:#4b5563}
+.fuPreset.fuClear{background:#e5e7eb;border-color:#d1d5db}
+#fuSheet input[type=date]{min-height:48px}
+/* Due pill: a card filter, so it never gets the strike-through of a hidden column */
+.pillDue{border-color:#fbbf24}
+.pillDue[aria-pressed="false"]{text-decoration:none;color:#fff;background:rgba(255,255,255,.16);border-color:#fbbf24}
+.pillDue[aria-pressed="true"]{background:#f59e0b;border-color:#f59e0b;color:#1d2433}
+.pillDue[aria-pressed="true"] .n{background:#1d2433;color:#fff}
+.pillDue.hasOverdue[aria-pressed="false"]{border-color:#ff6b6b;box-shadow:0 0 0 3px rgba(255,107,107,.4)}
+.pillDue.hasOverdue[aria-pressed="false"] .n{background:#c81e1e;color:#fff}

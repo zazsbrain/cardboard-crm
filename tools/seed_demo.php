@@ -4,6 +4,8 @@ declare(strict_types=1);
  * Fill CRM_DATA_DIR with synthetic demo records (made-up names, 555-01xx numbers, example.com emails).
  * Usage: php tools/seed_demo.php [care-placement|rainbow-sales] [--force]
  * The set should match the 'pipeline' chosen in config.php.
+ * Follow-up dates are worked out from today's date (in the configured time zone) every time this runs,
+ * so the demo always has a few overdue, due-today and upcoming follow-ups, even after the nightly reset.
  */
 require_once __DIR__ . '/../src/bootstrap.php';
 
@@ -14,8 +16,10 @@ foreach (array_slice($argv, 1) as $a) {
 }
 
 // [name, company, phone, email, stage, urgent, note, minutes ago, contacts, timeline, outcome]
+// 'followups' maps a record's position in 'leads' (0 = first) to a relative date for strtotime().
 $sets = [
     'care-placement' => [
+        'followups' => [0 => '-2 days', 1 => 'today', 2 => '-1 day', 3 => '+2 days', 4 => '+5 days'],
         'leads' => [
             ['The Rivera Family', '', '(213) 555-0101', 'ana.rivera@example.com', 'new', true,
              'Daughter Ana called about memory care for her father. Wants options near the coast. Call back after 3 PM.', 25,
@@ -34,6 +38,7 @@ $sets = [
         ],
     ],
     'rainbow-sales' => [
+        'followups' => [0 => 'today', 1 => '-2 days', 3 => '+2 days', 4 => '-1 day', 5 => '+5 days'],
         'leads' => [
             ['Sam Ortiz', 'Brightside Bakery', '(213) 555-0161', 'sam@example.com', 'new', true, 'Wants AI to answer catering questions on the website.', 15, [], []],
             ['Priya Nair', 'Nair Dental', '', 'priya@example.org', 'waiting', false, 'Sent intro email. Waiting for reply.', 2000, [], []],
@@ -64,6 +69,7 @@ foreach ($sets[$set]['leads'] as $n => $r) {
         'created_at' => $ago($mins + 60), 'updated_at' => $ago($mins),
     ];
     if (isset($r[10])) { $lead['outcome'] = $r[10]; }
+    if (isset($sets[$set]['followups'][$n])) { $lead['followup_at'] = date('Y-m-d', strtotime($sets[$set]['followups'][$n])); }
     $leads[] = $lead;
 }
 $items = [];
